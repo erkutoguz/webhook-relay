@@ -40,6 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
+        "relay.admin.api-key=test-admin-api-key",
         "relay.outbox.scheduler-enabled=false",
         "relay.outbox.max-attempts=2",
         "relay.outbox.base-backoff-seconds=60",
@@ -52,6 +53,7 @@ class OutboxRelayIT {
     private static final String PROVIDER = "stripe";
     private static final String EVENT_ID = "evt_outbox_123";
     private static final String BODY = "{\"id\": \"evt_outbox_123\", \"amount\": 42}";
+    private static final String ADMIN_API_KEY = "test-admin-api-key";
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -175,7 +177,7 @@ class OutboxRelayIT {
         UUID id = insertPendingEvent();
         jdbcTemplate.update("UPDATE outbox_events SET status = 'DEAD', attempt_count = 2, last_error = 'failed' WHERE id = ?", id);
 
-        mockMvc.perform(post("/api/v1/outbox/{id}/replay", id))
+        mockMvc.perform(post("/api/v1/outbox/{id}/replay", id).header("X-Admin-Api-Key", ADMIN_API_KEY))
                 .andExpect(status().isAccepted());
 
         var replayedRow = outboxRow(id);
@@ -195,11 +197,11 @@ class OutboxRelayIT {
         UUID publishedId = insertPendingEvent("evt_published");
         jdbcTemplate.update("UPDATE outbox_events SET status = 'PUBLISHED' WHERE id = ?", publishedId);
 
-        mockMvc.perform(post("/api/v1/outbox/{id}/replay", UUID.randomUUID()))
+        mockMvc.perform(post("/api/v1/outbox/{id}/replay", UUID.randomUUID()).header("X-Admin-Api-Key", ADMIN_API_KEY))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(post("/api/v1/outbox/{id}/replay", pendingId))
+        mockMvc.perform(post("/api/v1/outbox/{id}/replay", pendingId).header("X-Admin-Api-Key", ADMIN_API_KEY))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(post("/api/v1/outbox/{id}/replay", publishedId))
+        mockMvc.perform(post("/api/v1/outbox/{id}/replay", publishedId).header("X-Admin-Api-Key", ADMIN_API_KEY))
                 .andExpect(status().isNotFound());
     }
 
@@ -307,7 +309,7 @@ class OutboxRelayIT {
         if (!start.await(5, TimeUnit.SECONDS)) {
             throw new AssertionError("Timed out waiting to start concurrent replay");
         }
-        return mockMvc.perform(post("/api/v1/outbox/{id}/replay", id))
+        return mockMvc.perform(post("/api/v1/outbox/{id}/replay", id).header("X-Admin-Api-Key", ADMIN_API_KEY))
                 .andReturn().getResponse().getStatus();
     }
 
@@ -321,7 +323,8 @@ class OutboxRelayIT {
         jdbcTemplate.update("UPDATE outbox_events SET status = 'DEAD', created_at = NOW() - INTERVAL '30 seconds' WHERE id = ?", middleDeadId);
         jdbcTemplate.update("UPDATE outbox_events SET status = 'DEAD', created_at = NOW() WHERE id = ?", newerDeadId);
 
-        mockMvc.perform(get("/api/v1/outbox/dead").queryParam("page", "0").queryParam("size", "2"))
+        mockMvc.perform(get("/api/v1/outbox/dead").header("X-Admin-Api-Key", ADMIN_API_KEY)
+                        .queryParam("page", "0").queryParam("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content", org.hamcrest.Matchers.hasSize(2)))
                 .andExpect(jsonPath("$.content[0].id").value(newerDeadId.toString()))
@@ -332,11 +335,25 @@ class OutboxRelayIT {
                 .andExpect(jsonPath("$.totalElements").value(3))
                 .andExpect(jsonPath("$.totalPages").value(2));
 
-        mockMvc.perform(get("/api/v1/outbox/dead").queryParam("page", "1").queryParam("size", "2"))
+        mockMvc.perform(get("/api/v1/outbox/dead").header("X-Admin-Api-Key", ADMIN_API_KEY)
+                        .queryParam("page", "1").queryParam("size", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content", org.hamcrest.Matchers.hasSize(1)))
                 .andExpect(jsonPath("$.content[0].id").value(olderDeadId.toString()));
         assertThat(outboxRow(pendingId).get("status")).isEqualTo("PENDING");
+    }
+
+    @Test
+    void outboxEndpointsRejectMissingOrIncorrectAdminApiKey() throws Exception {
+        UUID id = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/v1/outbox/dead").queryParam("page", "0").queryParam("size", "2"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/outbox/dead").header("X-Admin-Api-Key", "wrong-key")
+                        .queryParam("page", "0").queryParam("size", "2"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/outbox/{id}/replay", id))
+                .andExpect(status().isUnauthorized());
     }
 
     private UUID insertPendingEvent() {

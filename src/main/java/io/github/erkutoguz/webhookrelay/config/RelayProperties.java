@@ -8,11 +8,13 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "relay")
 public record RelayProperties(
         Map<String, Provider> providers,
-        OutboxConfig outbox
+        OutboxConfig outbox,
+        AdminConfig admin
 ) {
     public RelayProperties {
         providers = providers == null ? Map.of() : Map.copyOf(providers);
         outbox = outbox == null ? OutboxConfig.defaults() : outbox;
+        admin = admin == null ? new AdminConfig("") : admin;
     }
 
     public record Provider(
@@ -37,6 +39,12 @@ public record RelayProperties(
     ) {
         public static OutboxConfig defaults() {
             return new OutboxConfig(5, 50, 2_000, 5, 300, 3_000, 5_000);
+        }
+    }
+
+    public record AdminConfig(String apiKey) {
+        public AdminConfig {
+            apiKey = apiKey == null ? "" : apiKey;
         }
     }
 }

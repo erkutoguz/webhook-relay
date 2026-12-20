@@ -25,7 +25,7 @@ public class ReplayController {
     }
 
     @GetMapping("/dead")
-    public DeadEventsPage deadEvents(@RequestParam int page, @RequestParam int size) {
+    public DeadEventsPage deadEvents(@RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "10") int size) {
         if (page < 0 || size < 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Page must be non-negative and size must be positive");
         }

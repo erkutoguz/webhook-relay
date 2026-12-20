@@ -8,6 +8,8 @@ spring:
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
 relay:
+  admin:
+    api-key: ${RELAY_ADMIN_API_KEY:}
   outbox:
     max-attempts: 5
     batch-size: 50
@@ -33,6 +35,7 @@ relay:
       targets:
         - https://ci.devplatform.test/webhooks/github
         - https://notifications.devplatform.test/webhooks/github
+        - http://127.0.0.1:9001
 logging:
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [provider=%X{provider:-} eventId=%X{eventId:-} outboxId=%X{outboxId:-}] %logger{36} - %msg%n"
