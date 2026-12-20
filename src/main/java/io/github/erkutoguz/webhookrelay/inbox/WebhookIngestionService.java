@@ -5,6 +5,7 @@ import io.github.erkutoguz.webhookrelay.config.RelayProperties;
 import io.github.erkutoguz.webhookrelay.outbox.OutboxRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -52,40 +53,43 @@ public class WebhookIngestionService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Webhook event ID must be between 1 and 128 characters");
         }
 
-        String signature = headers.getFirst(providerConfig.signatureHeader());
-        if (!signatureVerifier.isValid(providerConfig.secret(), signature, rawPayload)) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "Invalid webhook signature");
-        }
+        try (MDC.MDCCloseable mdcProvider = MDC.putCloseable("provider", normalizedProvider);
+             MDC.MDCCloseable mdcEventId = MDC.putCloseable("eventId", eventId)) {
+            String signature = headers.getFirst(providerConfig.signatureHeader());
+            if (!signatureVerifier.isValid(providerConfig.secret(), signature, rawPayload)) {
+                throw new ApiException(HttpStatus.UNAUTHORIZED, "Invalid webhook signature");
+            }
 
-        try {
-            JsonNode parsedPayload = jsonMapper.readTree(rawPayload);
-            if (parsedPayload == null) {
+            try {
+                JsonNode parsedPayload = jsonMapper.readTree(rawPayload);
+                if (parsedPayload == null) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "Webhook body must contain valid JSON");
+                }
+            } catch (JacksonException | IllegalArgumentException exception) {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "Webhook body must contain valid JSON");
             }
-        } catch (JacksonException | IllegalArgumentException exception) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "Webhook body must contain valid JSON");
-        }
 
-        UUID inboxEventId = UUID.randomUUID();
-        boolean inserted = inboxRepository.insertIfNotExist(
-                inboxEventId, normalizedProvider, eventId, rawPayload);
-        if (!inserted) {
-            log.info("Duplicate webhook ignored: provider={}, eventId={}", normalizedProvider, eventId);
-            return;
-        }
+            UUID inboxEventId = UUID.randomUUID();
+            boolean inserted = inboxRepository.insertIfNotExist(
+                    inboxEventId, normalizedProvider, eventId, rawPayload);
+            if (!inserted) {
+                log.info("Duplicate webhook ignored: provider={}, eventId={}", normalizedProvider, eventId);
+                return;
+            }
 
-        for(String targetUrl : providerConfig.targets()) {
-            outboxRepository.insert(
-                    UUID.randomUUID(),
-                    inboxEventId,
-                    normalizedProvider,
-                    eventId,
-                    targetUrl,
-                    rawPayload
-            );
-        }
+            for(String targetUrl : providerConfig.targets()) {
+                outboxRepository.insert(
+                        UUID.randomUUID(),
+                        inboxEventId,
+                        normalizedProvider,
+                        eventId,
+                        targetUrl,
+                        rawPayload
+                );
+            }
 
-        log.info("Webhook ingested: provider={}, eventId={}, targetCount={}",
-                provider, eventId, providerConfig.targets().size());
+            log.info("Webhook ingested: provider={}, eventId={}, targetCount={}",
+                    normalizedProvider, eventId, providerConfig.targets().size());
+        }
     }
 }

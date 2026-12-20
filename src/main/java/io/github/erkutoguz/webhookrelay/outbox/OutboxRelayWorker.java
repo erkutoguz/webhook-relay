@@ -3,6 +3,7 @@ package io.github.erkutoguz.webhookrelay.outbox;
 import io.github.erkutoguz.webhookrelay.config.RelayProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -41,33 +42,37 @@ public class OutboxRelayWorker {
         }
 
         for (OutboxEvent event : events) {
-            try {
-                outboxDispatcher.dispatch(event);
-            } catch (RuntimeException ex) {
-                int attempt = event.attemptCount();
-                String error = errorMessage(ex);
-                if (attempt >= config.maxAttempts()) {
-                    if (outboxRepository.markDead(event.id(), claimToken, error)) {
-                        log.info("Marked outbox event {} as dead after {} attempts", event.id(), attempt);
+            try (MDC.MDCCloseable provider = MDC.putCloseable("provider", event.provider());
+                 MDC.MDCCloseable eventId = MDC.putCloseable("eventId", event.eventId());
+                 MDC.MDCCloseable outboxId = MDC.putCloseable("outboxId", event.id().toString())) {
+                try {
+                    outboxDispatcher.dispatch(event);
+                } catch (RuntimeException ex) {
+                    int attempt = event.attemptCount();
+                    String error = errorMessage(ex);
+                    if (attempt >= config.maxAttempts()) {
+                        if (outboxRepository.markDead(event.id(), claimToken, error)) {
+                            log.info("Marked outbox event {} as dead after {} attempts", event.id(), attempt);
+                        }
+                    } else {
+                        Instant nextRetryAt = BackoffCalculator.nextRetryAt(
+                                Instant.now(),
+                                attempt,
+                                config.baseBackoffSeconds(),
+                                config.maxBackoffSeconds(),
+                                ThreadLocalRandom.current()::nextDouble
+                        );
+                        if (outboxRepository.markForRetry(event.id(), claimToken, nextRetryAt, error)) {
+                            log.info("Scheduled outbox event {} for retry at {} after attempt {}",
+                                    event.id(), nextRetryAt, attempt);
+                        }
                     }
-                } else {
-                    Instant nextRetryAt = BackoffCalculator.nextRetryAt(
-                            Instant.now(),
-                            attempt,
-                            config.baseBackoffSeconds(),
-                            config.maxBackoffSeconds(),
-                            ThreadLocalRandom.current()::nextDouble
-                    );
-                    if (outboxRepository.markForRetry(event.id(), claimToken, nextRetryAt, error)) {
-                        log.info("Scheduled outbox event {} for retry at {} after attempt {}",
-                                event.id(), nextRetryAt, attempt);
-                    }
+                    continue;
                 }
-                continue;
-            }
 
-            if (outboxRepository.markPublished(event.id(), claimToken)) {
-                log.info("Published outbox event {} for target {}", event.id(), event.targetUrl());
+                if (outboxRepository.markPublished(event.id(), claimToken)) {
+                    log.info("Published outbox event {} for target {}", event.id(), event.targetUrl());
+                }
             }
         }
     }

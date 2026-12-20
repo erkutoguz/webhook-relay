@@ -33,3 +33,6 @@ relay:
       targets:
         - https://ci.devplatform.test/webhooks/github
         - https://notifications.devplatform.test/webhooks/github
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [provider=%X{provider:-} eventId=%X{eventId:-} outboxId=%X{outboxId:-}] %logger{36} - %msg%n"
