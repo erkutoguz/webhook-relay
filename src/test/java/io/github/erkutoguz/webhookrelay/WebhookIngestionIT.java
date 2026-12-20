@@ -8,18 +8,29 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import io.github.erkutoguz.webhookrelay.outbox.OutboxRepository;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest(properties = {
+        "relay.outbox.scheduler-enabled=false",
         "relay.providers.stripe.secret=it-test-secret",
         "relay.providers.stripe.targets[0]=https://stripe-target-1.test/webhook",
         "relay.providers.stripe.targets[1]=https://stripe-target-2.test/webhook",
@@ -37,6 +48,9 @@ class WebhookIngestionIT {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @MockitoSpyBean
+    private OutboxRepository outboxRepository;
 
     @BeforeEach
     void clearInbox() {
@@ -92,6 +106,59 @@ class WebhookIngestionIT {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inbox_events", Integer.class)).isEqualTo(2);
         assertThat(jdbcTemplate.queryForList("SELECT provider FROM inbox_events ORDER BY provider", String.class))
                 .containsExactly("github", "stripe");
+    }
+
+    @Test
+    void concurrentDuplicateIngestionCreatesOneInboxAndOneFanoutPerTarget() throws Exception {
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = executor.submit(() -> postConcurrently(ready, start));
+            Future<Integer> second = executor.submit(() -> postConcurrently(ready, start));
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(202);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(202);
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inbox_events", Integer.class)).isEqualTo(1);
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(2);
+            assertThat(jdbcTemplate.queryForList("SELECT target_url FROM outbox_events ORDER BY target_url", String.class))
+                    .containsExactly("https://stripe-target-1.test/webhook", "https://stripe-target-2.test/webhook");
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void rollsBackInboxAndPartialFanoutWhenOutboxInsertFails() throws Exception {
+        doAnswer(invocation -> {
+            String targetUrl = invocation.getArgument(4);
+            if (targetUrl.endsWith("target-2.test/webhook")) {
+                throw new IllegalStateException("controlled fan-out failure");
+            }
+            return invocation.callRealMethod();
+        }).when(outboxRepository).insert(any(), any(), anyString(), anyString(), anyString(), anyString());
+
+        postWebhook("stripe", "evt_fanout_failure", BODY, signature(BODY))
+                .andExpect(status().isInternalServerError());
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM inbox_events WHERE provider = 'stripe' AND event_id = 'evt_fanout_failure'", Integer.class))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE provider = 'stripe' AND event_id = 'evt_fanout_failure'", Integer.class))
+                .isZero();
+    }
+
+    private int postConcurrently(CountDownLatch ready, CountDownLatch start) throws Exception {
+        ready.countDown();
+        if (!start.await(5, TimeUnit.SECONDS)) {
+            throw new AssertionError("Timed out waiting to start concurrent ingestion");
+        }
+        return postWebhook("stripe", "evt_concurrent_duplicate", BODY, signature(BODY))
+                .andReturn().getResponse().getStatus();
     }
 
     @Test

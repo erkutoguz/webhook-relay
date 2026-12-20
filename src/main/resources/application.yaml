@@ -14,6 +14,8 @@ relay:
     poll-interval-ms: 2000
     base-backoff-seconds: 5
     max-backoff-seconds: 300
+    connect-timeout-ms: 3000
+    read-timeout-ms: 5000
   providers:
     stripe:
       secret: ${STRIPE_SECRET:}

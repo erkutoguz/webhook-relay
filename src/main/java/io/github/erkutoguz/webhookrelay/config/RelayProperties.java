@@ -31,10 +31,12 @@ public record RelayProperties(
             int batchSize,
             long pollIntervalMs,
             long baseBackoffSeconds,
-            long maxBackoffSeconds
+            long maxBackoffSeconds,
+            int connectTimeoutMs,
+            int readTimeoutMs
     ) {
         public static OutboxConfig defaults() {
-            return new OutboxConfig(5, 50, 2_000, 5, 300);
+            return new OutboxConfig(5, 50, 2_000, 5, 300, 3_000, 5_000);
         }
     }
 }

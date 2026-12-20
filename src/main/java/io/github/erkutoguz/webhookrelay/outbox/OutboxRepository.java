@@ -51,6 +51,31 @@ public class OutboxRepository {
                 .list();
     }
 
+    public List<OutboxEvent> findDeadEvents(int limit, long offset) {
+        return client.sql("""
+                SELECT id, inbox_event_id, provider, event_id,
+                       target_url, payload::text AS payload,
+                       status, attempt_count, next_retry_at, last_error, created_at
+                FROM outbox_events
+                WHERE status = :status
+                ORDER BY created_at DESC
+                LIMIT :limit
+                OFFSET :offset
+                """)
+                .param("status", OutboxEvent.STATUS_DEAD)
+                .param("limit", limit)
+                .param("offset", offset)
+                .query(OutboxEvent.class)
+                .list();
+    }
+
+    public long countDeadEvents() {
+        return client.sql("SELECT COUNT(*) FROM outbox_events WHERE status = :status")
+                .param("status", OutboxEvent.STATUS_DEAD)
+                .query(Long.class)
+                .single();
+    }
+
     public void markPublished(UUID id) {
         client.sql("""
                 UPDATE outbox_events
