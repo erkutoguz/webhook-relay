@@ -42,7 +42,7 @@ class SchedulerTransactionIT {
     }
 
     @Test
-    void scheduledWorkerDispatchesInsideAnActiveTransaction() throws Exception {
+    void scheduledWorkerDispatchesOutsideAnActiveTransaction() throws Exception {
         CountDownLatch dispatched = new CountDownLatch(1);
         AtomicBoolean transactionActive = new AtomicBoolean();
         doAnswer(invocation -> {
@@ -59,8 +59,22 @@ class SchedulerTransactionIT {
                 "https://scheduler-target.test/webhook", "{\"id\":\"evt_scheduler\"}");
 
         assertThat(dispatched.await(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(transactionActive).isTrue();
-        assertThat(jdbcTemplate.queryForObject("SELECT status FROM outbox_events WHERE id = ?", String.class, outboxId))
-                .isEqualTo("PUBLISHED");
+        assertThat(transactionActive).isFalse();
+        assertThat(awaitStatus(outboxId, "PUBLISHED", 10, TimeUnit.SECONDS)).isEqualTo("PUBLISHED");
+    }
+
+    private String awaitStatus(UUID outboxId, String expected, long timeout, TimeUnit unit)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        String status;
+        do {
+            status = jdbcTemplate.queryForObject(
+                    "SELECT status FROM outbox_events WHERE id = ?", String.class, outboxId);
+            if (expected.equals(status)) {
+                return status;
+            }
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        return status;
     }
 }
