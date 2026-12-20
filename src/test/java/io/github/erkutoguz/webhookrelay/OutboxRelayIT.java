@@ -132,13 +132,13 @@ class OutboxRelayIT {
     }
 
     @Test
-    void holdsClaimedRowLockWhileDispatchingWithinProcessBatchTransaction() {
+    void releasesClaimedRowLockBeforeDispatching() {
         UUID id = insertPendingEvent();
         lockProbeId.set(id);
 
         worker.processBatch();
 
-        assertThat(rowLockedDuringDispatch.get()).isTrue();
+        assertThat(rowLockedDuringDispatch.get()).isFalse();
         assertThat(outboxRow(id).get("status")).isEqualTo("PUBLISHED");
     }
 
