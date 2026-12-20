@@ -5,10 +5,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Component
@@ -31,9 +32,10 @@ public class OutboxRelayWorker {
 
 
     @Scheduled(fixedDelayString = "${relay.outbox.poll-interval-ms}")
-    @Transactional
     public void processBatch() {
-        List<OutboxEvent> events = outboxRepository.claimPendingBatch(config.batchSize());
+        UUID claimToken = UUID.randomUUID();
+        List<OutboxEvent> events = outboxRepository.claimPendingBatch(
+                config.batchSize(), claimLease(), claimToken);
         if (events.isEmpty()) {
             return;
         }
@@ -42,29 +44,38 @@ public class OutboxRelayWorker {
             try {
                 outboxDispatcher.dispatch(event);
             } catch (RuntimeException ex) {
-                int nextAttempt = event.attemptCount() + 1;
+                int attempt = event.attemptCount();
                 String error = errorMessage(ex);
-                if (nextAttempt >= config.maxAttempts()) {
-                    outboxRepository.markDead(event.id(), nextAttempt, error);
-                    log.info("Marked outbox event {} as dead after {} attempts", event.id(), nextAttempt);
+                if (attempt >= config.maxAttempts()) {
+                    if (outboxRepository.markDead(event.id(), claimToken, error)) {
+                        log.info("Marked outbox event {} as dead after {} attempts", event.id(), attempt);
+                    }
                 } else {
                     Instant nextRetryAt = BackoffCalculator.nextRetryAt(
                             Instant.now(),
-                            nextAttempt,
+                            attempt,
                             config.baseBackoffSeconds(),
                             config.maxBackoffSeconds(),
                             ThreadLocalRandom.current()::nextDouble
                     );
-                    outboxRepository.markForRetry(event.id(), nextAttempt, nextRetryAt, error);
-                    log.info("Scheduled outbox event {} for retry at {} after attempt {}",
-                            event.id(), nextRetryAt, nextAttempt);
+                    if (outboxRepository.markForRetry(event.id(), claimToken, nextRetryAt, error)) {
+                        log.info("Scheduled outbox event {} for retry at {} after attempt {}",
+                                event.id(), nextRetryAt, attempt);
+                    }
                 }
                 continue;
             }
 
-            outboxRepository.markPublished(event.id());
-            log.info("Published outbox event {} for target {}", event.id(), event.targetUrl());
+            if (outboxRepository.markPublished(event.id(), claimToken)) {
+                log.info("Published outbox event {} for target {}", event.id(), event.targetUrl());
+            }
         }
+    }
+
+    private Duration claimLease() {
+        long maxBatchDispatchMs = (long) config.batchSize()
+                * (config.connectTimeoutMs() + (long) config.readTimeoutMs());
+        return Duration.ofMillis(Math.max(60_000, maxBatchDispatchMs + 30_000));
     }
 
     private static String errorMessage(RuntimeException ex) {

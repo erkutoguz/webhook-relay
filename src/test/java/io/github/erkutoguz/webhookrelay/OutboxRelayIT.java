@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -247,7 +248,7 @@ class OutboxRelayIT {
             Future<?> secondWorker = executor.submit(worker::processBatch);
             secondWorker.get(5, TimeUnit.SECONDS);
             assertThat(dispatchCount).hasValue(1);
-            assertThat(outboxRow(id).get("status")).isEqualTo("PENDING");
+            assertThat(outboxRow(id).get("status")).isEqualTo("PROCESSING");
 
             allowDispatch.countDown();
             firstWorker.get(5, TimeUnit.SECONDS);
@@ -268,17 +269,20 @@ class OutboxRelayIT {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<?> firstTransaction = executor.submit(() -> transactionTemplate.executeWithoutResult(status -> {
-                assertThat(outboxRepository.claimPendingBatch(1)).extracting(event -> event.id()).contains(id);
+                assertThat(outboxRepository.claimPendingBatch(1, Duration.ofMinutes(1), UUID.randomUUID()))
+                        .extracting(event -> event.id()).contains(id);
                 claimed.countDown();
                 await(rollback);
                 status.setRollbackOnly();
             }));
             assertThat(claimed.await(5, TimeUnit.SECONDS)).isTrue();
-            var secondClaim = transactionTemplate.execute(status -> outboxRepository.claimPendingBatch(1));
+            var secondClaim = transactionTemplate.execute(status -> outboxRepository.claimPendingBatch(
+                    1, Duration.ofMinutes(1), UUID.randomUUID()));
             assertThat(secondClaim).isEmpty();
             rollback.countDown();
             firstTransaction.get(5, TimeUnit.SECONDS);
-            var recoveredClaim = transactionTemplate.execute(status -> outboxRepository.claimPendingBatch(1));
+            var recoveredClaim = transactionTemplate.execute(status -> outboxRepository.claimPendingBatch(
+                    1, Duration.ofMinutes(1), UUID.randomUUID()));
             assertThat(recoveredClaim).extracting(event -> event.id()).containsExactly(id);
         } finally {
             rollback.countDown();
