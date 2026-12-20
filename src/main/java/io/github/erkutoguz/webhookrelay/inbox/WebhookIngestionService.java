@@ -2,6 +2,7 @@ package io.github.erkutoguz.webhookrelay.inbox;
 
 import io.github.erkutoguz.webhookrelay.api.ApiException;
 import io.github.erkutoguz.webhookrelay.config.RelayProperties;
+import io.github.erkutoguz.webhookrelay.outbox.OutboxRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -21,15 +22,18 @@ public class WebhookIngestionService {
     private static final Logger log = LoggerFactory.getLogger(WebhookIngestionService.class);
 
     private final InboxRepository inboxRepository;
+    private final OutboxRepository outboxRepository;
     private final RelayProperties relayProperties;
     private final SignatureVerifier signatureVerifier;
     private final JsonMapper jsonMapper;
 
     public WebhookIngestionService(InboxRepository inboxRepository,
+                                   OutboxRepository outboxRepository,
                                    RelayProperties relayProperties,
                                    SignatureVerifier signatureVerifier,
                                    JsonMapper jsonMapper) {
         this.inboxRepository = inboxRepository;
+        this.outboxRepository = outboxRepository;
         this.relayProperties = relayProperties;
         this.signatureVerifier = signatureVerifier;
         this.jsonMapper = jsonMapper;
@@ -62,10 +66,26 @@ public class WebhookIngestionService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Webhook body must contain valid JSON");
         }
 
+        UUID inboxEventId = UUID.randomUUID();
         boolean inserted = inboxRepository.insertIfNotExist(
-                UUID.randomUUID(), normalizedProvider, eventId, rawPayload);
+                inboxEventId, normalizedProvider, eventId, rawPayload);
         if (!inserted) {
             log.info("Duplicate webhook ignored: provider={}, eventId={}", normalizedProvider, eventId);
+            return;
         }
+
+        for(String targetUrl : providerConfig.targets()) {
+            outboxRepository.insert(
+                    UUID.randomUUID(),
+                    inboxEventId,
+                    normalizedProvider,
+                    eventId,
+                    targetUrl,
+                    rawPayload
+            );
+        }
+
+        log.info("Webhook ingested: provider={}, eventId={}, targetCount={}",
+                provider, eventId, providerConfig.targets().size());
     }
 }

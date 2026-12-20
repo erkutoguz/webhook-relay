@@ -6,10 +6,13 @@ import java.util.List;
 import java.util.Map;
 
 @ConfigurationProperties(prefix = "relay")
-public record RelayProperties(Map<String, Provider> providers) {
-
+public record RelayProperties(
+        Map<String, Provider> providers,
+        OutboxConfig outbox
+) {
     public RelayProperties {
         providers = providers == null ? Map.of() : Map.copyOf(providers);
+        outbox = outbox == null ? OutboxConfig.defaults() : outbox;
     }
 
     public record Provider(
@@ -20,6 +23,18 @@ public record RelayProperties(Map<String, Provider> providers) {
     ) {
         public Provider {
             targets = targets == null ? List.of() : List.copyOf(targets);
+        }
+    }
+
+    public record OutboxConfig(
+            int maxAttempts,
+            int batchSize,
+            long pollIntervalMs,
+            long baseBackoffSeconds,
+            long maxBackoffSeconds
+    ) {
+        public static OutboxConfig defaults() {
+            return new OutboxConfig(5, 50, 2_000, 5, 300);
         }
     }
 }

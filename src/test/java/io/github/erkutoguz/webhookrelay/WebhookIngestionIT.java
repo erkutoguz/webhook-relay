@@ -21,6 +21,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "relay.providers.stripe.secret=it-test-secret",
+        "relay.providers.stripe.targets[0]=https://stripe-target-1.test/webhook",
+        "relay.providers.stripe.targets[1]=https://stripe-target-2.test/webhook",
         "relay.providers.github.secret=it-test-secret"
 })
 @AutoConfigureMockMvc
@@ -42,7 +44,7 @@ class WebhookIngestionIT {
     }
 
     @Test
-    void acceptsAndPersistsWebhookAndIgnoresDuplicate() throws Exception {
+    void acceptsPersistsFansOutWebhookAndIgnoresDuplicate() throws Exception {
         postWebhook("Stripe", "evt_123", BODY, signature(BODY))
                 .andExpect(status().isAccepted())
                 .andExpect(content().string(""));
@@ -50,12 +52,34 @@ class WebhookIngestionIT {
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inbox_events", Integer.class)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject("SELECT provider FROM inbox_events", String.class)).isEqualTo("stripe");
         assertThat(jdbcTemplate.queryForObject("SELECT payload ->> 'amount' FROM inbox_events", Integer.class)).isEqualTo(42);
+        String inboxEventId = jdbcTemplate.queryForObject(
+                "SELECT id::text FROM inbox_events WHERE provider = 'stripe' AND event_id = 'evt_123'", String.class);
+
+        var outboxRows = jdbcTemplate.queryForList("""
+                SELECT provider, inbox_event_id::text AS inbox_event_id, event_id, target_url,
+                       payload ->> 'id' AS payload_id, payload ->> 'amount' AS payload_amount,
+                       status, attempt_count
+                FROM outbox_events
+                ORDER BY target_url
+                """);
+        assertThat(outboxRows).hasSize(2).allSatisfy(row -> {
+            assertThat(row.get("provider")).isEqualTo("stripe");
+            assertThat(row.get("inbox_event_id")).isEqualTo(inboxEventId);
+            assertThat(row.get("event_id")).isEqualTo("evt_123");
+            assertThat(row.get("payload_id")).isEqualTo("evt_123");
+            assertThat(row.get("payload_amount")).isEqualTo("42");
+            assertThat(row.get("status")).isEqualTo("PENDING");
+            assertThat(row.get("attempt_count")).isEqualTo(0);
+        });
+        assertThat(outboxRows).extracting(row -> row.get("target_url"))
+                .containsExactly("https://stripe-target-1.test/webhook", "https://stripe-target-2.test/webhook");
 
         postWebhook("Stripe", "evt_123", BODY, signature(BODY))
                 .andExpect(status().isAccepted())
                 .andExpect(content().string(""));
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inbox_events", Integer.class)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM outbox_events", Integer.class)).isEqualTo(2);
     }
 
     @Test

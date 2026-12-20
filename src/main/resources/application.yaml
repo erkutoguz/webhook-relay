@@ -8,6 +8,12 @@ spring:
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
 relay:
+  outbox:
+    max-attempts: 5
+    batch-size: 50
+    poll-interval-ms: 2000
+    base-backoff-seconds: 5
+    max-backoff-seconds: 300
   providers:
     stripe:
       secret: ${STRIPE_SECRET:}
