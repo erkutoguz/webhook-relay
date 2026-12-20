@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: webhook-relay
+  config:
+    import: optional:file:.env[.properties]
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:webhook_relay}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+relay:
+  providers:
+    stripe:
+      secret: ${STRIPE_SECRET:}
+      event-id-header: X-Event-Id
+      signature-header: X-Webhook-Signature
+      targets:
+        - https://billing.ecommerce.test/webhooks/stripe
+        - https://orders.ecommerce.test/webhooks/stripe
+        - https://fulfillment.ecommerce.test/webhooks/stripe
+        - https://notifications.ecommerce.test/webhooks/stripe
+    github:
+      secret: ${GITHUB_SECRET:}
+      event-id-header: X-GitHub-Delivery
+      signature-header: X-Hub-Signature-256
+      targets:
+        - https://ci.devplatform.test/webhooks/github
+        - https://notifications.devplatform.test/webhooks/github
