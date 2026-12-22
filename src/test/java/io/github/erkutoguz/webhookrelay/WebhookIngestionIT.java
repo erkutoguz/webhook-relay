@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import io.github.erkutoguz.webhookrelay.config.RelayProperties;
 import io.github.erkutoguz.webhookrelay.outbox.OutboxRepository;
 
 import javax.crypto.Mac;
@@ -34,7 +35,10 @@ import static org.mockito.Mockito.doAnswer;
         "relay.providers.stripe.secret=it-test-secret",
         "relay.providers.stripe.targets[0]=https://stripe-target-1.test/webhook",
         "relay.providers.stripe.targets[1]=https://stripe-target-2.test/webhook",
-        "relay.providers.github.secret=it-test-secret"
+        "relay.providers.github.secret=it-test-secret",
+        "relay.providers.github.signature-algorithm=HMAC_SHA256",
+        "relay.providers.github.signature-encoding=HEX",
+        "relay.providers.github.signature-prefix=sha256="
 })
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -48,6 +52,9 @@ class WebhookIngestionIT {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private RelayProperties relayProperties;
 
     @MockitoSpyBean
     private OutboxRepository outboxRepository;
@@ -100,7 +107,7 @@ class WebhookIngestionIT {
     void storesSameEventIdForDifferentProviders() throws Exception {
         postWebhook("stripe", "evt_shared", BODY, signature(BODY))
                 .andExpect(status().isAccepted());
-        postWebhook("github", "evt_shared", BODY, signature(BODY))
+        postWebhook("github", "evt_shared", BODY, githubSignature(BODY))
                 .andExpect(status().isAccepted());
 
         assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM inbox_events", Integer.class)).isEqualTo(2);
@@ -180,6 +187,27 @@ class WebhookIngestionIT {
     }
 
     @Test
+    void requiresConfiguredGithubSignaturePrefix() throws Exception {
+        assertThat(relayProperties.providers().get("github").signaturePrefix()).isEqualTo("sha256=");
+        postWebhook("github", "evt_github_prefixed", BODY, githubSignature(BODY))
+                .andExpect(status().isAccepted());
+        postWebhook("github", "evt_github_missing_prefix", BODY, signature(BODY))
+                .andExpect(status().isUnauthorized());
+        postWebhook("github", "evt_github_wrong_prefix", BODY, "sha512=" + signature(BODY))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void verifiesExactUtf8RequestBodyBytes() throws Exception {
+        String unicodeBody = "{\"id\":\"evt_utf8\",\"message\":\"café\"}";
+        postWebhook("stripe", "evt_utf8", unicodeBody, signature(unicodeBody))
+                .andExpect(status().isAccepted());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT payload ->> 'message' FROM inbox_events WHERE event_id = 'evt_utf8'", String.class))
+                .isEqualTo("café");
+    }
+
+    @Test
     void returnsBadRequestForMissingOrBlankEventId() throws Exception {
         mockMvc.perform(post("/api/v1/webhooks/stripe")
                         .header("X-Webhook-Signature", signature(BODY))
@@ -195,6 +223,11 @@ class WebhookIngestionIT {
         postWebhook("stripe", "evt_empty_body", "", signature(""))
                 .andExpect(status().isBadRequest());
         postWebhook("stripe", "evt_invalid_body", "{invalid", signature("{invalid"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/v1/webhooks/stripe")
+                        .header("X-Event-Id", "evt_missing_body")
+                        .header("X-Webhook-Signature", signature(""))
+                        .contentType("application/json"))
                 .andExpect(status().isBadRequest());
     }
 
@@ -213,10 +246,18 @@ class WebhookIngestionIT {
     }
 
     private static String signature(String body) {
+        return signature(body, "");
+    }
+
+    private static String githubSignature(String body) {
+        return signature(body, "sha256=");
+    }
+
+    private static String signature(String body, String prefix) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+            return prefix + HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception exception) {
             throw new AssertionError(exception);
         }

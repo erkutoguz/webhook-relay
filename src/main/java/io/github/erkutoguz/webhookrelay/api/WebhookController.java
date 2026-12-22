@@ -20,7 +20,7 @@ public class WebhookController {
     public ResponseEntity<Void> receive(
             @PathVariable String provider,
             @RequestHeader HttpHeaders headers,
-            @RequestBody String rawPayload
+            @RequestBody(required = false) byte[] rawPayload
     ) {
         ingestionService.ingest(provider, headers, rawPayload);
         return ResponseEntity.accepted().build();

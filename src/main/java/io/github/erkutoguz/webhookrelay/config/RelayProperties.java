@@ -21,11 +21,38 @@ public record RelayProperties(
             String secret,
             String eventIdHeader,
             String signatureHeader,
-            List<String> targets
+            List<String> targets,
+            SignatureAlgorithm signatureAlgorithm,
+            SignatureEncoding signatureEncoding,
+            String signaturePrefix
     ) {
         public Provider {
             targets = targets == null ? List.of() : List.copyOf(targets);
+            signatureAlgorithm = signatureAlgorithm == null ? SignatureAlgorithm.HMAC_SHA256 : signatureAlgorithm;
+            signatureEncoding = signatureEncoding == null ? SignatureEncoding.HEX : signatureEncoding;
+            signaturePrefix = signaturePrefix == null ? "" : signaturePrefix;
         }
+    }
+
+    public enum SignatureAlgorithm {
+        HMAC_SHA256("HmacSHA256"),
+        HMAC_SHA512("HmacSHA512");
+
+        private final String jcaName;
+
+        SignatureAlgorithm(String jcaName) {
+            this.jcaName = jcaName;
+        }
+
+        public String jcaName() {
+            return jcaName;
+        }
+    }
+
+    public enum SignatureEncoding {
+        HEX,
+        BASE64,
+        BASE64_URL
     }
 
     public record OutboxConfig(

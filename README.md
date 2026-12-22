@@ -1,11 +1,11 @@
 # Webhook Relay
 
-Webhook Relay is a general-purpose, config-driven HMAC-SHA256 webhook relay backed by a PostgreSQL transactional inbox/outbox. It validates provider signatures, records each event once, and fans it out to configured HTTP targets in the same transaction; Stripe and GitHub are example provider configurations.
+Webhook Relay is a general-purpose, config-driven HMAC webhook relay backed by a PostgreSQL transactional inbox/outbox. It validates provider signatures, records each event once, and fans it out to configured HTTP targets in the same transaction; Stripe and GitHub are example provider configurations.
 
 ## How it works
 
 ```text
-Webhook → HMAC-SHA256 verification → inbox_events (unique provider + event ID)
+Webhook → configured HMAC verification → inbox_events (unique provider + event ID)
                                       └→ outbox_events (one row per target)
                                                 ↓
                                       OutboxRelayWorker
@@ -51,11 +51,11 @@ Run the application and the verification suite with Java 21:
 ./mvnw verify
 ```
 
-Provider targets and worker settings are in `src/main/resources/application.yaml`. Add a provider under `relay.providers` without changing application code by setting its event ID header, signature header, secret (which can reference an environment variable), and target URL list. The checked-in Stripe and GitHub target URLs are examples; change them to the endpoints that should receive deliveries.
+Provider targets, signature algorithms, encodings, prefixes, and worker settings are in `src/main/resources/application.yaml`. Add a provider under `relay.providers` without changing application code by setting its event ID header, signature header, secret (which can reference its own environment variable), target URL list, and optional signature settings. Supported algorithms are `HMAC_SHA256` and `HMAC_SHA512`; supported encodings are `HEX`, `BASE64`, and `BASE64_URL`. An empty `signature-prefix` requires an unprefixed signature; a non-empty value must exactly prefix the supplied signature. The checked-in Stripe and GitHub target URLs are examples; change them to the endpoints that should receive deliveries.
 
 ## Quick manual test
 
-With the application running, load the same secret values from `.env` into the shell. The signature is HMAC-SHA256 over the exact JSON request body. `SignatureVerifier` accepts either raw hex or a case-insensitive `sha256=` prefix and removes that prefix when present; the prefix is optional for both configured providers. This example sends the prefixed form using Stripe’s configured event ID and signature headers:
+With the application running, load the same secret values from `.env` into the shell. The signature is HMAC-SHA256 over the exact request body bytes. Stripe is configured for unprefixed HEX signatures; GitHub requires the `sha256=` prefix. A provider with a blank secret is logged at `WARN` during startup and its webhook requests receive `401`.
 
 ```sh
 set -a
@@ -68,7 +68,7 @@ signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$STRIPE_SECRET" -h
 curl -i -X POST http://localhost:8080/api/v1/webhooks/stripe \
   -H 'Content-Type: application/json' \
   -H 'X-Event-Id: evt_manual_001' \
-  -H "X-Webhook-Signature: sha256=$signature" \
+  -H "X-Webhook-Signature: $signature" \
   --data "$body"
 ```
 

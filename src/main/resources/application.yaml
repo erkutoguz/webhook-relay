@@ -23,6 +23,9 @@ relay:
       secret: ${STRIPE_SECRET:}
       event-id-header: X-Event-Id
       signature-header: X-Webhook-Signature
+      signature-algorithm: HMAC_SHA256
+      signature-encoding: BASE64
+      signature-prefix: ""
       targets:
         - https://billing.ecommerce.test/webhooks/stripe
         - https://orders.ecommerce.test/webhooks/stripe
@@ -32,6 +35,9 @@ relay:
       secret: ${GITHUB_SECRET:}
       event-id-header: X-GitHub-Delivery
       signature-header: X-Hub-Signature-256
+      signature-algorithm: HMAC_SHA256
+      signature-encoding: HEX
+      signature-prefix: sha256=
       targets:
         - https://ci.devplatform.test/webhooks/github
         - https://notifications.devplatform.test/webhooks/github
